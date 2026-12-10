@@ -9,15 +9,19 @@
 読み込み側が座標系の対応を検算できるよう、IK に関わるボーンの PMX 上の位置も書き出す。
 """
 import json
+import os
 import sys
 
-from pmx_grants import FLAG_AFTER_PHYSICS, read_bones
+from pmx_grants import FLAG_AFTER_PHYSICS, read_bones, safe_repo_path
 
 
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
-    src_path, out_path = sys.argv[1], sys.argv[2]
+    src_path = safe_repo_path(sys.argv[1])
+    out_path = safe_repo_path(sys.argv[2])
+    if not os.path.isfile(src_path):
+        sys.exit('input file not found: ' + sys.argv[1])
     version, bones = read_bones(src_path)
 
     iks = []

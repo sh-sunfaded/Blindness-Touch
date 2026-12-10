@@ -8,6 +8,7 @@
 PMX 2.0 / 2.1 のボーン定義までを読み、頂点・面・材質は読み飛ばす。
 """
 import json
+import os
 import struct
 import sys
 
@@ -20,6 +21,24 @@ FLAG_FIXED_AXIS = 0x0400
 FLAG_LOCAL_AXIS = 0x0800
 FLAG_AFTER_PHYSICS = 0x1000
 FLAG_EXTERNAL_PARENT = 0x2000
+
+
+def repo_root():
+    """リポジトリ直下（tools/ の親ディレクトリ）の実パス。"""
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def safe_repo_path(path):
+    """コマンドライン引数のパスをリポジトリ直下に制限する（パストラバーサル対策）。
+
+    相対パスはリポジトリ直下基準で解決し、絶対パスはそのまま realpath に正規化する。
+    正規化後のパスがリポジトリ直下から逸脱する場合は拒否する。
+    """
+    root = os.path.realpath(repo_root())
+    p = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
+    if os.path.commonpath([root, p]) != root:
+        raise ValueError('path escapes repository root: ' + path)
+    return p
 
 
 class Reader:
@@ -37,7 +56,9 @@ class Reader:
 
 
 def read_bones(path):
-    r = Reader(open(path, 'rb').read())
+    with open(safe_repo_path(path), 'rb') as fp:
+        data = fp.read()
+    r = Reader(data)
     if r.b[:4] != b'PMX ':
         raise ValueError('not a PMX file: ' + path)
     r.skip(4)
@@ -126,7 +147,10 @@ def read_bones(path):
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
-    src_path, out_path = sys.argv[1], sys.argv[2]
+    src_path = safe_repo_path(sys.argv[1])
+    out_path = safe_repo_path(sys.argv[2])
+    if not os.path.isfile(src_path):
+        sys.exit('input file not found: ' + sys.argv[1])
     version, bones = read_bones(src_path)
 
     grants = []
