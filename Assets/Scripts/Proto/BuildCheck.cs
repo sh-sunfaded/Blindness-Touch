@@ -25,6 +25,7 @@ namespace Proto
     public static class BuildCheck
     {
         public const string ScreenshotRelativePath = "docs/proto/p0_boot.png";
+        public const string WalkScreenshotRelativePath = "docs/proto/p1_walk.png";
         const int ShotWidth = 1280;
         const int ShotHeight = 720;
         static readonly TimeSpan SetupTimeout = TimeSpan.FromSeconds(120);
@@ -54,6 +55,9 @@ namespace Proto
                 }
 
                 Debug.Log("PROTO_BOOT_OK");
+
+                VerifyWalk(model);
+                Debug.Log("PROTO_WALK_OK");
                 EditorApplication.Exit(0);
             }
             catch (Exception e)
@@ -78,14 +82,141 @@ namespace Proto
             if (follow != null) follow.Snap();
 
             var path = Path.Combine(Bootstrap.ProjectRoot, ScreenshotRelativePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var tex = RenderCamera(cam, ShotWidth, ShotHeight);
+            try
+            {
+                WritePng(tex, path);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(tex);
+            }
+            return path;
+        }
 
+        /// <summary>
+        /// P1：歩行用ボーンが全部見つかり、ポーズ適用でボーンが回ることを確認する。
+        /// バッチ時は左脚前（phase 0.25）と右脚前（phase 0.75）を真横から撮って左右に並べ、p1_walk.png に保存する。
+        /// </summary>
+        static void VerifyWalk(GameObject model)
+        {
+            var walk = model.GetComponent<MmdRuntime.WalkController>();
+            if (walk == null)
+                throw new InvalidOperationException("WalkController is missing");
+
+            var resolved = walk.ResolvedBoneCount; // 静止姿勢をここで記録
+            if (resolved != 6)
+                throw new InvalidOperationException($"Walk bones resolved {resolved}/6");
+
+            var leftLeg = MmdRuntime.ModelLoader.FindBone(model.transform, "左足D");
+            var rightLeg = MmdRuntime.ModelLoader.FindBone(model.transform, "右足D");
+            var leftArm = MmdRuntime.ModelLoader.FindBone(model.transform, "左腕-T");
+            var leftElbow = MmdRuntime.ModelLoader.FindBone(model.transform, "左ひじ-T");
+            var restLeftLeg = leftLeg.rotation;
+            var restElbow = model.transform.InverseTransformPoint(leftElbow.position);
+            Debug.Log($"[BuildCheck] rest: 左足D.x={leftLeg.position.x:F4} 右足D.x={rightLeg.position.x:F4} " +
+                      $"左上腕方向={(leftElbow.position - leftArm.position).normalized:F2}");
+
+            walk.PoseWeight = 1f;
+            walk.ApplySimpleWalk(0.25f);
+            var legAngle = Quaternion.Angle(restLeftLeg, leftLeg.rotation);
+            // 左脚が前に出ていれば、左足Dの子（ひざD）が股関節より前（+Z）に来る
+            var knee = leftLeg.childCount > 0 ? leftLeg.GetChild(0) : null;
+            var kneeForward = knee != null ? model.transform.InverseTransformPoint(knee.position).z
+                                             - model.transform.InverseTransformPoint(leftLeg.position).z : 0f;
+            // phase 0.25 は右腕が前・左腕が後ろ → 左ひじは後ろ（-Z）へ
+            var elbowDz = model.transform.InverseTransformPoint(leftElbow.position).z - restElbow.z;
+            Debug.Log($"[BuildCheck] walk phase=0.25: 左足D rotated {legAngle:F1}deg, knee dz={kneeForward:F4}, " +
+                      $"左ひじ dz={elbowDz:F4}");
+            if (legAngle < 1f || kneeForward <= 0f)
+                throw new InvalidOperationException("Walk pose did not swing the left leg forward");
+            if (elbowDz >= 0f)
+                throw new InvalidOperationException("Walk pose did not swing the left arm backward");
+
+            if (Application.isBatchMode)
+            {
+                var path = CaptureWalkSideBySide(model, walk);
+                Debug.Log($"[BuildCheck] walk screenshot saved: {path}");
+            }
+
+            walk.PoseWeight = 0f;
+            walk.ApplySimpleWalk(0f);
+            var restoreError = Quaternion.Angle(restLeftLeg, leftLeg.rotation);
+            if (restoreError > 0.01f)
+                throw new InvalidOperationException($"Rest pose not restored ({restoreError:F3}deg)");
+        }
+
+        static string CaptureWalkSideBySide(GameObject model, MmdRuntime.WalkController walk)
+        {
+            var cam = Camera.main;
+            if (cam == null)
+                throw new InvalidOperationException("Main camera not found");
+
+            // モデルの右真横から近接、注視は腰〜脚の高さ
+            var center = model.transform.position + Vector3.up * 0.045f;
+            cam.transform.position = center + model.transform.right * 0.17f;
+            cam.transform.LookAt(center);
+
+            // エディットモードではスキニングがプレイヤーループで更新されないので、描画ごとに再計算させる
+            var skins = model.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+            var prevForce = new bool[skins.Length];
+            for (var i = 0; i < skins.Length; i++)
+            {
+                prevForce[i] = skins[i].forceMatrixRecalculationPerRender;
+                skins[i].forceMatrixRecalculationPerRender = true;
+            }
+
+            const int half = ShotWidth / 2;
+            var output = new Texture2D(ShotWidth, ShotHeight, TextureFormat.RGB24, false);
+            try
+            {
+                var phases = new[] { 0.25f, 0.75f };
+                for (var i = 0; i < phases.Length; i++)
+                {
+                    walk.ApplySimpleWalk(phases[i]);
+                    var frame = RenderCamera(cam, half, ShotHeight);
+                    try
+                    {
+                        output.SetPixels(i * half, 0, half, ShotHeight, frame.GetPixels());
+                    }
+                    finally
+                    {
+                        UnityEngine.Object.DestroyImmediate(frame);
+                    }
+                }
+                output.Apply();
+
+                var path = Path.Combine(Bootstrap.ProjectRoot, WalkScreenshotRelativePath);
+                WritePng(output, path);
+                return path;
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(output);
+                for (var i = 0; i < skins.Length; i++)
+                    skins[i].forceMatrixRecalculationPerRender = prevForce[i];
+                var follow = cam.GetComponent<FollowCamera>();
+                if (follow != null) follow.Snap();
+            }
+        }
+
+        static void WritePng(Texture2D tex, string path)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, tex.EncodeToPNG());
+            if (!File.Exists(path) || new FileInfo(path).Length == 0)
+                throw new IOException($"Screenshot was not written: {path}");
+        }
+
+        /// <summary>カメラを RenderTexture に描画して読み出す（呼び出し側で破棄すること）。</summary>
+        static Texture2D RenderCamera(Camera cam, int width, int height)
+        {
             // シェーダーの非同期コンパイル中はプレースホルダ描画になるので、同期コンパイルにして数秒描画を回す。
             var prevAsync = EditorSettings.asyncShaderCompilation;
             EditorSettings.asyncShaderCompilation = false;
 
-            var rt = new RenderTexture(ShotWidth, ShotHeight, 24, RenderTextureFormat.ARGB32);
-            var tex = new Texture2D(ShotWidth, ShotHeight, TextureFormat.RGB24, false);
+            var rt = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32);
+            var tex = new Texture2D(width, height, TextureFormat.RGB24, false);
             var prevTarget = cam.targetTexture;
             var prevActive = RenderTexture.active;
             try
@@ -100,22 +231,22 @@ namespace Proto
                 cam.Render();
 
                 RenderTexture.active = rt;
-                tex.ReadPixels(new Rect(0, 0, ShotWidth, ShotHeight), 0, 0);
+                tex.ReadPixels(new Rect(0, 0, width, height), 0, 0);
                 tex.Apply();
-                File.WriteAllBytes(path, tex.EncodeToPNG());
+                return tex;
+            }
+            catch
+            {
+                UnityEngine.Object.DestroyImmediate(tex);
+                throw;
             }
             finally
             {
                 cam.targetTexture = prevTarget;
                 RenderTexture.active = prevActive;
                 UnityEngine.Object.DestroyImmediate(rt);
-                UnityEngine.Object.DestroyImmediate(tex);
                 EditorSettings.asyncShaderCompilation = prevAsync;
             }
-
-            if (!File.Exists(path) || new FileInfo(path).Length == 0)
-                throw new IOException($"Screenshot was not written: {path}");
-            return path;
         }
 
         static Bounds CalcBounds(GameObject root)
