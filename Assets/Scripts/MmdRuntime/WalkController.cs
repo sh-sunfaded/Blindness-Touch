@@ -8,10 +8,11 @@ namespace MmdRuntime
     /// W/S・↑/↓ で前後移動、A/D・←/→ でその場回転。Y は固定。
     /// プロジェクトは Input System のみ有効（activeInputHandler=1）なので Keyboard.current を使う。
     ///
-    /// 歩行はスキンウェイトを実際に持つボーン（足D / 腕-T / 上半身 / グルーブT）を直接動かす。
-    /// 足・腕など元ボーンから D / -T ボーンへの付与（GrantBone）は P2 で扱うため、ここでは使わない。
+    /// 歩行は MMD のモーションと同じく付与元のボーン（足 / 腕 / 上半身 / グルーブ）を動かし、
+    /// スキンウェイトを持つ 足D / 腕-T / グルーブT・M へは <see cref="GrantBone"/>（P2）が付与で伝える。
+    /// 付与率の分だけ見た目の振れは小さくなる（腕-T ← 腕 は 0.7、グルーブM ← グルーブ の移動は 0.01）。
     /// 回転は「静止姿勢 × モデル空間の軸まわりの回転」として与えるので、ボーンごとのローカル軸の違いに依存しない。
-    /// 肢の振り軸は静止時の肢の向き（子ボーンへの方向）と正面から求める：下向きの脚は左右軸、真横に伸びた腕は上下軸。
+    /// 肢の振り軸は静止時の肢の向き（肢の根元 → 先端ボーン）と正面から求める：下向きの脚は左右軸、真横に伸びた腕は上下軸。
     /// </summary>
     public class WalkController : MonoBehaviour
     {
@@ -35,10 +36,10 @@ namespace MmdRuntime
         [SerializeField, Tooltip("脚の前後振り幅 [deg]")]
         float legSwingDeg = 25f;
 
-        [SerializeField, Tooltip("腕の前後振り幅 [deg]")]
-        float armSwingDeg = 30f;
+        [SerializeField, Tooltip("腕ボーンの前後振り幅 [deg]（腕-T へは 0.7 倍で付与されるので、見た目は約 30°）")]
+        float armSwingDeg = 43f;
 
-        [SerializeField, Tooltip("上下動の振幅 [m]（1 周期に 2 回）")]
+        [SerializeField, Tooltip("見た目の上下動の振幅 [m]（1 周期に 2 回）。グルーブの移動付与率で割って与える")]
         float bodyBob = 0.002f;
 
         [SerializeField, Tooltip("上半身のひねり [deg]（脚と逆位相）")]
@@ -50,13 +51,19 @@ namespace MmdRuntime
         [SerializeField, Tooltip("歩行ポーズの立ち上がり・戻りの速さ [1/s]")]
         float blendSpeed = 6f;
 
-        [Header("ボーン名（スキンウェイトを持つボーン）")]
-        [SerializeField] string leftLegBone = "左足D";
-        [SerializeField] string rightLegBone = "右足D";
-        [SerializeField] string leftArmBone = "左腕-T";
-        [SerializeField] string rightArmBone = "右腕-T";
+        [Header("駆動するボーン（付与元）")]
+        [SerializeField] string leftLegBone = "左足";
+        [SerializeField] string rightLegBone = "右足";
+        [SerializeField] string leftArmBone = "左腕";
+        [SerializeField] string rightArmBone = "右腕";
         [SerializeField] string upperBodyBone = "上半身";
-        [SerializeField] string bobBone = "グルーブT";
+        [SerializeField] string bobBone = "グルーブ";
+
+        [Header("肢の先端（振り軸の向きを決める）")]
+        [SerializeField] string leftLegTip = "左ひざ";
+        [SerializeField] string rightLegTip = "右ひざ";
+        [SerializeField] string leftArmTip = "左ひじ";
+        [SerializeField] string rightArmTip = "右ひじ";
 
         float m_FixedY;
         float m_WalkPhase;
@@ -65,6 +72,7 @@ namespace MmdRuntime
 
         bool m_BonesCaptured;
         BoneRest m_LeftLeg, m_RightLeg, m_LeftArm, m_RightArm, m_UpperBody, m_Bob;
+        float m_BobScale = 1f; // 見た目の移動量 → 駆動ボーンの移動量
 
         sealed class BoneRest
         {
@@ -183,7 +191,7 @@ namespace MmdRuntime
             SetRotation(m_UpperBody, up, -upperTwistDeg * s * w);
 
             var bob = bodyBob * w * (0.5f - 0.5f * Mathf.Cos(phase * 4f * Mathf.PI));
-            SetLift(m_Bob, bob);
+            SetLift(m_Bob, bob * m_BobScale);
         }
 
         void CaptureBones()
@@ -191,15 +199,29 @@ namespace MmdRuntime
             if (m_BonesCaptured) return;
             m_BonesCaptured = true;
 
-            m_LeftLeg = Capture(leftLegBone);
-            m_RightLeg = Capture(rightLegBone);
-            m_LeftArm = Capture(leftArmBone);
-            m_RightArm = Capture(rightArmBone);
-            m_UpperBody = Capture(upperBodyBone);
-            m_Bob = Capture(bobBone);
+            m_LeftLeg = Capture(leftLegBone, leftLegTip);
+            m_RightLeg = Capture(rightLegBone, rightLegTip);
+            m_LeftArm = Capture(leftArmBone, leftArmTip);
+            m_RightArm = Capture(rightArmBone, rightArmTip);
+            m_UpperBody = Capture(upperBodyBone, null);
+            m_Bob = Capture(bobBone, null);
+
+            // グルーブはスキンを持たず、移動付与（nui01 は 0.01）でだけ体に伝わる
+            var grant = GetComponent<GrantBone>();
+            var moveRate = grant != null ? grant.GetMoveRate(bobBone) : 0f;
+            if (Mathf.Abs(moveRate) > 1e-6f)
+            {
+                m_BobScale = 1f / moveRate;
+            }
+            else
+            {
+                m_BobScale = 1f;
+                if (m_Bob != null)
+                    Debug.LogWarning($"[WalkController] no move grant from {bobBone}; body bob uses it directly", this);
+            }
         }
 
-        BoneRest Capture(string boneName)
+        BoneRest Capture(string boneName, string tipName)
         {
             var bone = ModelLoader.FindBone(transform, boneName);
             if (bone == null)
@@ -213,27 +235,32 @@ namespace MmdRuntime
                 RestLocalRotation = bone.localRotation,
                 RestRotationInModel = Quaternion.Inverse(transform.rotation) * bone.rotation,
                 RestLocalPosition = bone.localPosition,
-                SwingAxis = ComputeSwingAxis(bone),
+                SwingAxis = ComputeSwingAxis(bone, tipName),
             };
         }
 
         /// <summary>
-        /// 肢の向き d（ボーン → 最初の離れた子）に対し、正の回転で肢先が正面 f へ動く軸 = Cross(d, f)。
-        /// 子が無い・肢が正面と平行な場合は左右軸にフォールバック（下向きの肢と同じ振り方）。
+        /// 肢の向き d（ボーン → 先端ボーン）に対し、正の回転で肢先が正面 f へ動く軸 = Cross(d, f)。
+        /// 先端が見つからない・肢が正面と平行な場合は左右軸にフォールバック（下向きの肢と同じ振り方）。
+        /// GLB では 腕 の子に ひじ が無い（腕-T 側にぶら下がる）ため、先端は名前で指定する。
         /// </summary>
-        Vector3 ComputeSwingAxis(Transform bone)
+        Vector3 ComputeSwingAxis(Transform bone, string tipName)
         {
             var forward = modelFacesNegativeZ ? Vector3.back : Vector3.forward;
             var fallback = Vector3.Cross(Vector3.down, forward).normalized;
+            if (string.IsNullOrEmpty(tipName)) return fallback;
 
-            for (var i = 0; i < bone.childCount; i++)
+            var tip = ModelLoader.FindBone(transform, tipName);
+            if (tip == null)
             {
-                var d = transform.InverseTransformVector(bone.GetChild(i).position - bone.position);
-                if (d.sqrMagnitude < 1e-12f) continue;
-                var axis = Vector3.Cross(d.normalized, forward);
-                return axis.sqrMagnitude > 1e-4f ? axis.normalized : fallback;
+                Debug.LogWarning($"[WalkController] limb tip not found: {tipName}", this);
+                return fallback;
             }
-            return fallback;
+
+            var d = transform.InverseTransformVector(tip.position - bone.position);
+            if (d.sqrMagnitude < 1e-12f) return fallback;
+            var axis = Vector3.Cross(d.normalized, forward);
+            return axis.sqrMagnitude > 1e-4f ? axis.normalized : fallback;
         }
 
         /// <summary>
@@ -254,7 +281,7 @@ namespace MmdRuntime
                                    * Quaternion.Inverse(b.RestRotationInModel) * delta * b.RestRotationInModel;
         }
 
-        /// <summary>静止位置からモデルの上方向へ meters [m] 持ち上げる。</summary>
+        /// <summary>静止位置からモデルの上方向へ meters [m] 動かす（付与で縮む分は呼び出し側で補正済み）。</summary>
         void SetLift(BoneRest b, float meters)
         {
             if (b == null) return;

@@ -56,6 +56,9 @@ namespace Proto
 
                 Debug.Log("PROTO_BOOT_OK");
 
+                VerifyGrants(model);
+                Debug.Log("PROTO_GRANT_OK");
+
                 VerifyWalk(model);
                 Debug.Log("PROTO_WALK_OK");
                 EditorApplication.Exit(0);
@@ -103,6 +106,7 @@ namespace Proto
             var walk = model.GetComponent<MmdRuntime.WalkController>();
             if (walk == null)
                 throw new InvalidOperationException("WalkController is missing");
+            var grant = RequireGrant(model);
 
             var resolved = walk.ResolvedBoneCount; // 静止姿勢をここで記録
             if (resolved != 6)
@@ -119,6 +123,7 @@ namespace Proto
 
             walk.PoseWeight = 1f;
             walk.ApplySimpleWalk(0.25f);
+            grant.Solve();
             var legAngle = Quaternion.Angle(restLeftLeg, leftLeg.rotation);
             // 左脚が前に出ていれば、左足Dの子（ひざD）が股関節より前（+Z）に来る
             var knee = leftLeg.childCount > 0 ? leftLeg.GetChild(0) : null;
@@ -135,18 +140,139 @@ namespace Proto
 
             if (Application.isBatchMode)
             {
-                var path = CaptureWalkSideBySide(model, walk);
+                var path = CaptureWalkSideBySide(model, walk, grant);
                 Debug.Log($"[BuildCheck] walk screenshot saved: {path}");
             }
 
             walk.PoseWeight = 0f;
             walk.ApplySimpleWalk(0f);
+            grant.Solve();
             var restoreError = Quaternion.Angle(restLeftLeg, leftLeg.rotation);
             if (restoreError > 0.01f)
                 throw new InvalidOperationException($"Rest pose not restored ({restoreError:F3}deg)");
         }
 
-        static string CaptureWalkSideBySide(GameObject model, MmdRuntime.WalkController walk)
+        static MmdRuntime.GrantBone RequireGrant(GameObject model)
+        {
+            var grant = model.GetComponent<MmdRuntime.GrantBone>();
+            if (grant == null)
+                throw new InvalidOperationException("GrantBone is missing");
+            return grant;
+        }
+
+        /// <summary>
+        /// P2：付与表の全件が解決でき、代表的な付与が期待どおりに伝わること、元に戻すと静止姿勢に戻ることを確認する。
+        /// </summary>
+        static void VerifyGrants(GameObject model)
+        {
+            var grant = RequireGrant(model);
+            var tableCount = MmdRuntime.GrantBone
+                .LoadTable(Path.ChangeExtension(Path.Combine(Bootstrap.ProjectRoot, Bootstrap.ModelAssetPath), ".grants.json"))
+                .grants.Length;
+            Debug.Log($"[BuildCheck] grants resolved {grant.ResolvedCount}/{tableCount}");
+            if (grant.ResolvedCount != tableCount || grant.MissingBones.Count > 0)
+                throw new InvalidOperationException(
+                    $"Grant bones missing: {string.Join(", ", grant.MissingBones)}");
+
+            var root = model.transform;
+            Transform Bone(string n) =>
+                MmdRuntime.ModelLoader.FindBone(root, n) ?? throw new InvalidOperationException($"bone not found: {n}");
+
+            // 付与先の静止姿勢（ワールド）を全部記録して、最後に戻ったか確認する
+            var targets = new List<Transform>();
+            foreach (var n in new[] { "左足D", "左ひざD", "左腕-T", "左ひじ-T", "頭-T", "首-T", "腰キャンセル左", "グルーブT", "グルーブM", "センターM" })
+                targets.Add(Bone(n));
+            var restRot = targets.ConvertAll(t => t.rotation);
+            var restPos = targets.ConvertAll(t => t.position);
+
+            var right = root.right;
+            var up = root.up;
+
+            // 回転付与 1.0：左足 → 左足D（ひざD の位置が ひざ と一致したまま動く）
+            var kneeOffsetRest = Bone("左ひざD").position - Bone("左ひざ").position;
+            ExpectRotationGrant(grant, Bone("左足"), Bone("左足D"), right, 30f, 30f);
+            WithRotation(grant, Bone("左足"), right, 30f, () =>
+            {
+                var kneeOffset = Bone("左ひざD").position - Bone("左ひざ").position;
+                var err = (kneeOffset - kneeOffsetRest).magnitude;
+                Debug.Log($"[BuildCheck] grant 左足→左足D: ひざD-ひざ のずれ変化 {err:E1} m");
+                if (err > 1e-5f) throw new InvalidOperationException($"左ひざD does not follow 左ひざ ({err})");
+            });
+
+            // 回転付与 0.7 / 0.2 / 0.3
+            ExpectRotationGrant(grant, Bone("左腕"), Bone("左腕-T"), up, 30f, 21f);
+            ExpectRotationGrant(grant, Bone("左ひじ"), Bone("左ひじ-T"), up, 30f, 6f);
+            ExpectRotationGrant(grant, Bone("頭"), Bone("頭-T"), right, 30f, 9f);
+
+            // 回転付与 -1.0：腰を回しても脚（左足D）のワールド回転は変わらない
+            var legRest = Bone("左足D").rotation;
+            var upperRest = Bone("上半身").rotation;
+            WithRotation(grant, Bone("腰"), up, 20f, () =>
+            {
+                var legChange = Quaternion.Angle(legRest, Bone("左足D").rotation);
+                var upperChange = Quaternion.Angle(upperRest, Bone("上半身").rotation);
+                Debug.Log($"[BuildCheck] grant 腰→腰キャンセル: 上半身 {upperChange:F2}deg, 左足D {legChange:F3}deg");
+                if (Mathf.Abs(upperChange - 20f) > 0.1f || legChange > 0.1f)
+                    throw new InvalidOperationException("腰キャンセル does not cancel the hip rotation");
+            });
+
+            // 移動付与 0.01：グルーブを 0.1 上げると グルーブM（と体）は 0.001 上がる
+            var groove = Bone("グルーブ");
+            var grooveRest = groove.localPosition;
+            var grooveM = Bone("グルーブM");
+            var grooveMRest = grooveM.position;
+            groove.position += up * 0.1f;
+            grant.Solve();
+            var lift = Vector3.Dot(grooveM.position - grooveMRest, up);
+            Debug.Log($"[BuildCheck] grant グルーブ→グルーブM (move): {lift:F5} m");
+            groove.localPosition = grooveRest;
+            grant.Solve();
+            if (Mathf.Abs(lift - 0.001f) > 1e-6f)
+                throw new InvalidOperationException($"グルーブM move grant mismatch ({lift})");
+
+            // すべて戻したら付与先も静止姿勢に戻る
+            for (var i = 0; i < targets.Count; i++)
+            {
+                var a = Quaternion.Angle(restRot[i], targets[i].rotation);
+                var d = (restPos[i] - targets[i].position).magnitude;
+                if (a > 0.01f || d > 1e-6f)
+                    throw new InvalidOperationException($"{targets[i].name} not restored ({a:F3}deg, {d:E1} m)");
+            }
+        }
+
+        /// <summary>source をモデル空間の軸 axis まわりに deg 回し、target のワールド回転変化が expected° であることを確認する。</summary>
+        static void ExpectRotationGrant(MmdRuntime.GrantBone grant, Transform source, Transform target,
+                                        Vector3 axis, float deg, float expected)
+        {
+            var rest = target.rotation;
+            WithRotation(grant, source, axis, deg, () =>
+            {
+                var got = Quaternion.Angle(rest, target.rotation);
+                Debug.Log($"[BuildCheck] grant {source.name}→{target.name}: {deg:F0}deg → {got:F2}deg (expected {expected:F1})");
+                if (Mathf.Abs(got - expected) > 0.1f)
+                    throw new InvalidOperationException($"{target.name} grant mismatch ({got} vs {expected})");
+            });
+        }
+
+        /// <summary>bone をワールド軸 axis まわりに deg 回して付与を解決し、check の後で元に戻す。</summary>
+        static void WithRotation(MmdRuntime.GrantBone grant, Transform bone, Vector3 axis, float deg, Action check)
+        {
+            var restLocal = bone.localRotation;
+            bone.rotation = Quaternion.AngleAxis(deg, axis) * bone.rotation;
+            grant.Solve();
+            try
+            {
+                check();
+            }
+            finally
+            {
+                bone.localRotation = restLocal;
+                grant.Solve();
+            }
+        }
+
+        static string CaptureWalkSideBySide(GameObject model, MmdRuntime.WalkController walk,
+                                            MmdRuntime.GrantBone grant)
         {
             var cam = Camera.main;
             if (cam == null)
@@ -174,6 +300,7 @@ namespace Proto
                 for (var i = 0; i < phases.Length; i++)
                 {
                     walk.ApplySimpleWalk(phases[i]);
+                    grant.Solve();
                     var frame = RenderCamera(cam, half, ShotHeight);
                     try
                     {

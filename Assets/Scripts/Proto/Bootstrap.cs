@@ -58,9 +58,17 @@ namespace Proto
             EnsureLight();
 
             var loader = new ModelLoader(uninterrupted);
-            var model = await loader.LoadAsync(Path.Combine(ProjectRoot, ModelAssetPath));
+            var modelPath = Path.Combine(ProjectRoot, ModelAssetPath);
+            var model = await loader.LoadAsync(modelPath);
             model.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
             model.transform.localScale = Vector3.one; // 実寸のまま。拡大禁止
+
+            // 付与ボーン（P2）：静止姿勢のうちに登録し、WalkController より先に付ける
+            var grantsPath = Path.ChangeExtension(modelPath, ".grants.json");
+            if (File.Exists(grantsPath))
+                model.AddComponent<GrantBone>().Initialize(GrantBone.LoadTable(grantsPath));
+            else
+                Debug.LogWarning($"[Bootstrap] grant table not found: {grantsPath}");
 
             var cam = EnsureMainCamera();
             var follow = cam.GetComponent<FollowCamera>();
