@@ -26,6 +26,7 @@ namespace Proto
     {
         public const string ScreenshotRelativePath = "docs/proto/p0_boot.png";
         public const string WalkScreenshotRelativePath = "docs/proto/p1_walk.png";
+        public const string IkWalkScreenshotRelativePath = "docs/proto/p3_walk.png";
         const int ShotWidth = 1280;
         const int ShotHeight = 720;
         static readonly TimeSpan SetupTimeout = TimeSpan.FromSeconds(120);
@@ -58,6 +59,9 @@ namespace Proto
 
                 VerifyGrants(model);
                 Debug.Log("PROTO_GRANT_OK");
+
+                VerifyIk(model);
+                Debug.Log("PROTO_IK_OK");
 
                 VerifyWalk(model);
                 Debug.Log("PROTO_WALK_OK");
@@ -98,8 +102,9 @@ namespace Proto
         }
 
         /// <summary>
-        /// P1：歩行用ボーンが全部見つかり、ポーズ適用でボーンが回ることを確認する。
+        /// P1（FK）：歩行用ボーンが全部見つかり、ポーズ適用でボーンが回ることを確認する。
         /// バッチ時は左脚前（phase 0.25）と右脚前（phase 0.75）を真横から撮って左右に並べ、p1_walk.png に保存する。
+        /// その後 P3（足 IK）の歩行を確認する。
         /// </summary>
         static void VerifyWalk(GameObject model)
         {
@@ -108,6 +113,18 @@ namespace Proto
                 throw new InvalidOperationException("WalkController is missing");
             var grant = RequireGrant(model);
 
+            // モードを切り替えたら一度解いて、付与先（足D など）を新しいモードの静止姿勢にそろえる
+            walk.UseFootIk = false;
+            grant.Solve();
+            VerifyWalkFk(model, walk, grant);
+
+            walk.UseFootIk = true;
+            grant.Solve();
+            VerifyWalkIk(model, walk, grant);
+        }
+
+        static void VerifyWalkFk(GameObject model, MmdRuntime.WalkController walk, MmdRuntime.GrantBone grant)
+        {
             var resolved = walk.ResolvedBoneCount; // 静止姿勢をここで記録
             if (resolved != 6)
                 throw new InvalidOperationException($"Walk bones resolved {resolved}/6");
@@ -140,7 +157,8 @@ namespace Proto
 
             if (Application.isBatchMode)
             {
-                var path = CaptureWalkSideBySide(model, walk, grant);
+                var path = CaptureWalkSideBySide(model, walk, grant, new[] { 0.25f, 0.75f },
+                    WalkScreenshotRelativePath, 0.045f, 0.17f);
                 Debug.Log($"[BuildCheck] walk screenshot saved: {path}");
             }
 
@@ -150,6 +168,178 @@ namespace Proto
             var restoreError = Quaternion.Angle(restLeftLeg, leftLeg.rotation);
             if (restoreError > 0.01f)
                 throw new InvalidOperationException($"Rest pose not restored ({restoreError:F3}deg)");
+        }
+
+        /// <summary>
+        /// P3（足 IK）の歩行：足先が前後に運ばれ、振り出し側だけ持ち上がり、接地側は床に残ることを確認する。
+        /// バッチ時は phase 0（左足を持ち上げて振り出し中）と 0.5（右足）を撮って p3_walk.png に保存する。
+        /// </summary>
+        static void VerifyWalkIk(GameObject model, MmdRuntime.WalkController walk, MmdRuntime.GrantBone grant)
+        {
+            if (!walk.FootIkActive || !grant.IkEnabled)
+                throw new InvalidOperationException("Foot IK is not active");
+
+            var root = model.transform;
+            var leftAnkle = MmdRuntime.ModelLoader.FindBone(root, "左足首");
+            var rightAnkle = MmdRuntime.ModelLoader.FindBone(root, "右足首");
+            Vector3 M(Transform t) => root.InverseTransformPoint(t.position);
+
+            walk.PoseWeight = 0f;
+            walk.ApplySimpleWalk(0f);
+            grant.Solve();
+            var leftRest = M(leftAnkle);
+            var rightRest = M(rightAnkle);
+
+            // phase 0.25：両足が最も開き、体は最も沈む。前後どちらの足にも届くこと
+            walk.PoseWeight = 1f;
+            walk.ApplySimpleWalk(0.25f);
+            grant.Solve();
+            var leftDz = M(leftAnkle).z - leftRest.z;
+            var rightDz = M(rightAnkle).z - rightRest.z;
+            var leftDy = M(leftAnkle).y - leftRest.y;
+            var rightDy = M(rightAnkle).y - rightRest.y;
+            var errorSpread = MaxIkError(grant);
+
+            // phase 0：両足がそろい、左足は振り出し中で持ち上がり、右足は接地
+            walk.ApplySimpleWalk(0f);
+            grant.Solve();
+            var leftLift = M(leftAnkle).y - leftRest.y;
+            var rightLift = M(rightAnkle).y - rightRest.y;
+            var errorSwing = MaxIkError(grant);
+            Debug.Log($"[BuildCheck] IK walk phase=0.25: 左足首 dz={leftDz:F4} dy={leftDy:F5}, 右足首 dz={rightDz:F4} dy={rightDy:F5}, " +
+                      $"IK error={errorSpread:E1} m; phase=0: 左足首 lift={leftLift:F4} 右足首 lift={rightLift:F5}, " +
+                      $"IK error={errorSwing:E1} m");
+            if (leftDz < 0.0045f || rightDz > -0.0045f || Mathf.Abs(leftDy) > 1e-4f || Mathf.Abs(rightDy) > 1e-4f)
+                throw new InvalidOperationException("IK walk does not place the feet forward/backward on the floor");
+            if (leftLift < 0.0025f || Mathf.Abs(rightLift) > 1e-4f)
+                throw new InvalidOperationException("IK walk lift/plant mismatch");
+            if (errorSpread > 2e-5f || errorSwing > 2e-5f)
+                throw new InvalidOperationException($"IK did not reach its goal ({errorSpread}, {errorSwing} m)");
+
+            if (Application.isBatchMode)
+            {
+                var path = CaptureWalkSideBySide(model, walk, grant, new[] { 0f, 0.5f },
+                    IkWalkScreenshotRelativePath, 0.03f, 0.12f);
+                Debug.Log($"[BuildCheck] IK walk screenshot saved: {path}");
+            }
+
+            walk.PoseWeight = 0f;
+            walk.ApplySimpleWalk(0f);
+            grant.Solve();
+            var back = (M(leftAnkle) - leftRest).magnitude + (M(rightAnkle) - rightRest).magnitude;
+            if (back > 1e-5f)
+                throw new InvalidOperationException($"IK walk rest not restored ({back} m)");
+        }
+
+        static float MaxIkError(MmdRuntime.GrantBone grant)
+        {
+            var max = 0f;
+            foreach (var chain in grant.IkChains) max = Mathf.Max(max, chain.Error);
+            return max;
+        }
+
+        /// <summary>
+        /// P3：足 IK。座標系の対応（MMD → モデル空間）、静止時に姿勢が崩れないこと、
+        /// 足を上げる・体を沈める・届かない位置の各場合を確認する。
+        /// </summary>
+        static void VerifyIk(GameObject model)
+        {
+            var grant = RequireGrant(model);
+            var ikPath = Path.ChangeExtension(Path.Combine(Bootstrap.ProjectRoot, Bootstrap.ModelAssetPath), ".ik.json");
+            var table = MmdRuntime.GrantBone.LoadIkTable(ikPath);
+            Debug.Log($"[BuildCheck] IK chains resolved {grant.IkChainCount}/{table.iks.Length}");
+            if (grant.IkChainCount != table.iks.Length || grant.MissingBones.Count > 0)
+                throw new InvalidOperationException("IK bones missing");
+
+            var root = model.transform;
+            Transform Bone(string n) =>
+                MmdRuntime.ModelLoader.FindBone(root, n) ?? throw new InvalidOperationException($"bone not found: {n}");
+            Vector3 Pmx(string n)
+            {
+                foreach (var p in table.positions)
+                    if (p.name == n) return new Vector3(p.position[0], p.position[1], p.position[2]);
+                throw new InvalidOperationException($"PMX position not found: {n}");
+            }
+
+            // 座標系の対応：PMX の (x,y,z) はモデル空間の (-x,y,-z) と同じ向きのはず（Y 軸まわり 180°）
+            foreach (var (a, b) in new[] { ("左足", "左つま先"), ("左足", "右足"), ("左足首", "左つま先") })
+            {
+                var pmx = Pmx(b) - Pmx(a);
+                var mapped = new Vector3(-pmx.x, pmx.y, -pmx.z).normalized;
+                var unity = root.InverseTransformVector(Bone(b).position - Bone(a).position).normalized;
+                var dot = Vector3.Dot(mapped, unity);
+                Debug.Log($"[BuildCheck] IK frame {a}→{b}: dot={dot:F4}");
+                if (dot < 0.98f)
+                    throw new InvalidOperationException($"MMD→model frame mismatch at {a}→{b} (dot={dot})");
+            }
+
+            grant.IkEnabled = true;
+            var legD = Bone("左足D");
+            var ankle = Bone("左足首");
+            var knee = Bone("左ひざ");
+            var hip = Bone("左足");
+            var legDRest = legD.rotation;
+
+            // 静止：ゴールは足首の位置にあるので、ひざの最小角（0.5°）ぶん以外は崩れない
+            grant.Solve();
+            var restChange = Quaternion.Angle(legDRest, legD.rotation);
+            Debug.Log($"[BuildCheck] IK rest: error={MaxIkError(grant):E1} m, 左足D change={restChange:F2}deg");
+            if (MaxIkError(grant) > 2e-5f || restChange > 2f)
+                throw new InvalidOperationException("IK disturbs the rest pose");
+
+            var up = root.up;
+            var forward = root.forward;
+            var ikSource = Bone("左足ＩＫ");
+            var ikRest = ikSource.localPosition;
+            var moveScale = 1f / grant.GetMoveRate("左足ＩＫ");
+
+            // 足を前上へ 3 mm：届き、ひざは前に出て曲がる
+            ikSource.position += (up * 0.003f + forward * 0.003f) * moveScale;
+            grant.Solve();
+            var err = MaxIkError(grant);
+            var kneeAhead = KneeAhead(root, hip, knee, ankle);
+            var legDLift = Quaternion.Angle(legDRest, legD.rotation);
+            Debug.Log($"[BuildCheck] IK lift: error={err:E1} m, ひざ前方={kneeAhead:F5} m, 左足D {legDLift:F1}deg, " +
+                      $"つま先 error={Vector3.Distance(Bone("左つま先").position, Bone("左つま先ＩＫ").position):E1} m");
+            if (err > 2e-5f || kneeAhead <= 0f || legDLift < 5f)
+                throw new InvalidOperationException("IK lift failed");
+            ikSource.localPosition = ikRest;
+
+            // 体を 1.5 mm 沈める：足首はゴールに残り、ひざが曲がる
+            var groove = Bone("グルーブ");
+            var grooveRest = groove.localPosition;
+            groove.position -= up * (0.0015f / grant.GetMoveRate("グルーブ"));
+            grant.Solve();
+            err = MaxIkError(grant);
+            kneeAhead = KneeAhead(root, hip, knee, ankle);
+            Debug.Log($"[BuildCheck] IK crouch: error={err:E1} m, ひざ前方={kneeAhead:F5} m");
+            if (err > 2e-5f || kneeAhead <= 0f)
+                throw new InvalidOperationException("IK crouch failed");
+            groove.localPosition = grooveRest;
+
+            // 届かない（5 mm 下）：脚は伸びきってゴールの方向を向き、値は壊れない
+            ikSource.position -= up * (0.005f * moveScale);
+            grant.Solve();
+            err = MaxIkError(grant);
+            var finite = !float.IsNaN(ankle.position.x) && !float.IsNaN(legD.rotation.x);
+            Debug.Log($"[BuildCheck] IK unreachable: error={err:F4} m (finite={finite})");
+            if (!finite || err > 0.0055f)
+                throw new InvalidOperationException("IK unreachable case failed");
+            ikSource.localPosition = ikRest;
+
+            grant.Solve();
+            if (Quaternion.Angle(legDRest, legD.rotation) > 2f || MaxIkError(grant) > 2e-5f)
+                throw new InvalidOperationException("IK rest not restored");
+        }
+
+        /// <summary>ひざが股関節→足首の線よりどれだけ前（モデル前方）にあるか [m]。</summary>
+        static float KneeAhead(Transform root, Transform hip, Transform knee, Transform ankle)
+        {
+            var h = root.InverseTransformPoint(hip.position);
+            var k = root.InverseTransformPoint(knee.position);
+            var a = root.InverseTransformPoint(ankle.position);
+            var t = Mathf.Clamp01(Vector3.Dot(k - h, a - h) / Mathf.Max((a - h).sqrMagnitude, 1e-12f));
+            return k.z - Vector3.Lerp(h, a, t).z;
         }
 
         static MmdRuntime.GrantBone RequireGrant(GameObject model)
@@ -166,6 +356,21 @@ namespace Proto
         static void VerifyGrants(GameObject model)
         {
             var grant = RequireGrant(model);
+            // IK は脚の付与元（足・ひざ・足首）を上書きするので、付与だけを見るあいだは止める
+            var ikWasEnabled = grant.IkEnabled;
+            grant.IkEnabled = false;
+            try
+            {
+                VerifyGrantsCore(model, grant);
+            }
+            finally
+            {
+                grant.IkEnabled = ikWasEnabled;
+            }
+        }
+
+        static void VerifyGrantsCore(GameObject model, MmdRuntime.GrantBone grant)
+        {
             var tableCount = MmdRuntime.GrantBone
                 .LoadTable(Path.ChangeExtension(Path.Combine(Bootstrap.ProjectRoot, Bootstrap.ModelAssetPath), ".grants.json"))
                 .grants.Length;
@@ -272,15 +477,16 @@ namespace Proto
         }
 
         static string CaptureWalkSideBySide(GameObject model, MmdRuntime.WalkController walk,
-                                            MmdRuntime.GrantBone grant)
+                                            MmdRuntime.GrantBone grant, float[] phases, string relativePath,
+                                            float lookHeight, float distance)
         {
             var cam = Camera.main;
             if (cam == null)
                 throw new InvalidOperationException("Main camera not found");
 
-            // モデルの右真横から近接、注視は腰〜脚の高さ
-            var center = model.transform.position + Vector3.up * 0.045f;
-            cam.transform.position = center + model.transform.right * 0.17f;
+            // モデルの右真横から近接
+            var center = model.transform.position + Vector3.up * lookHeight;
+            cam.transform.position = center + model.transform.right * distance;
             cam.transform.LookAt(center);
 
             // エディットモードではスキニングがプレイヤーループで更新されないので、描画ごとに再計算させる
@@ -292,11 +498,10 @@ namespace Proto
                 skins[i].forceMatrixRecalculationPerRender = true;
             }
 
-            const int half = ShotWidth / 2;
+            var half = ShotWidth / phases.Length;
             var output = new Texture2D(ShotWidth, ShotHeight, TextureFormat.RGB24, false);
             try
             {
-                var phases = new[] { 0.25f, 0.75f };
                 for (var i = 0; i < phases.Length; i++)
                 {
                     walk.ApplySimpleWalk(phases[i]);
@@ -313,7 +518,7 @@ namespace Proto
                 }
                 output.Apply();
 
-                var path = Path.Combine(Bootstrap.ProjectRoot, WalkScreenshotRelativePath);
+                var path = Path.Combine(Bootstrap.ProjectRoot, relativePath);
                 WritePng(output, path);
                 return path;
             }

@@ -83,7 +83,7 @@ def read_bones(path):
     for i in range(n):
         name = text()
         text()
-        r.skip(12)  # position
+        position = r.read('3f')
         index(b_sz)  # parent
         layer, = r.read('i')
         flags, = r.read('H')
@@ -102,16 +102,24 @@ def read_bones(path):
             r.skip(24)
         if flags & FLAG_EXTERNAL_PARENT:
             r.skip(4)
+        ik = None
         if flags & FLAG_IK:
-            index(b_sz)
-            r.skip(8)
-            links, = r.read('i')
-            for _ in range(links):
-                index(b_sz)
+            target = index(b_sz)
+            loop, = r.read('i')
+            limit_angle, = r.read('f')
+            n_links, = r.read('i')
+            links = []
+            for _ in range(n_links):
+                link = index(b_sz)
                 has_limit, = r.read('B')
+                lo = hi = None
                 if has_limit:
-                    r.skip(24)
-        bones.append({'index': i, 'name': name, 'layer': layer, 'flags': flags, 'grant': grant})
+                    lo = r.read('3f')
+                    hi = r.read('3f')
+                links.append((link, lo, hi))
+            ik = {'target': target, 'loop': loop, 'limitAngle': limit_angle, 'links': links}
+        bones.append({'index': i, 'name': name, 'position': position, 'layer': layer, 'flags': flags,
+                      'grant': grant, 'ik': ik})
     return version, bones
 
 

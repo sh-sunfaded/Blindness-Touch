@@ -63,12 +63,22 @@ namespace Proto
             model.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
             model.transform.localScale = Vector3.one; // 実寸のまま。拡大禁止
 
-            // 付与ボーン（P2）：静止姿勢のうちに登録し、WalkController より先に付ける
+            // 付与ボーン（P2）と足 IK（P3）：静止姿勢のうちに登録し、WalkController より先に付ける
             var grantsPath = Path.ChangeExtension(modelPath, ".grants.json");
+            var ikPath = Path.ChangeExtension(modelPath, ".ik.json");
             if (File.Exists(grantsPath))
-                model.AddComponent<GrantBone>().Initialize(GrantBone.LoadTable(grantsPath));
+            {
+                IkTable ik = null;
+                if (File.Exists(ikPath))
+                    ik = GrantBone.LoadIkTable(ikPath);
+                else
+                    Debug.LogWarning($"[Bootstrap] IK table not found: {ikPath}");
+                model.AddComponent<GrantBone>().Initialize(GrantBone.LoadTable(grantsPath), ik);
+            }
             else
+            {
                 Debug.LogWarning($"[Bootstrap] grant table not found: {grantsPath}");
+            }
 
             var cam = EnsureMainCamera();
             var follow = cam.GetComponent<FollowCamera>();
@@ -76,7 +86,8 @@ namespace Proto
             follow.Configure(model.transform, CameraOffset, LookHeight);
             follow.Snap();
 
-            model.AddComponent<WalkController>();
+            // エディットモードでは AddComponent で Awake が呼ばれないので、静止姿勢の記録を明示的に行う
+            model.AddComponent<WalkController>().Initialize();
             return model;
         }
 

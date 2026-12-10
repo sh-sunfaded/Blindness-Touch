@@ -1,0 +1,191 @@
+{
+  "pmxVersion": 2.0,
+  "iks": [
+    {
+      "bone": "左足ＩＫ-T",
+      "target": "左足首",
+      "loop": 40,
+      "limitAngle": 2.094395,
+      "afterPhysics": false,
+      "layer": 1,
+      "pmxIndex": 40,
+      "links": [
+        {
+          "bone": "左ひざ",
+          "hasLimit": true,
+          "min": [
+            -3.141593,
+            0.0,
+            0.0
+          ],
+          "max": [
+            -0.008727,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "bone": "左足",
+          "hasLimit": false
+        }
+      ]
+    },
+    {
+      "bone": "左つま先ＩＫ",
+      "target": "左つま先",
+      "loop": 3,
+      "limitAngle": 4.014257,
+      "afterPhysics": false,
+      "layer": 1,
+      "pmxIndex": 41,
+      "links": [
+        {
+          "bone": "左足首",
+          "hasLimit": false
+        }
+      ]
+    },
+    {
+      "bone": "右足ＩＫ-T",
+      "target": "右足首",
+      "loop": 40,
+      "limitAngle": 2.094395,
+      "afterPhysics": false,
+      "layer": 1,
+      "pmxIndex": 65,
+      "links": [
+        {
+          "bone": "右ひざ",
+          "hasLimit": true,
+          "min": [
+            -3.141593,
+            0.0,
+            0.0
+          ],
+          "max": [
+            -0.008727,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "bone": "右足",
+          "hasLimit": false
+        }
+      ]
+    },
+    {
+      "bone": "右つま先ＩＫ",
+      "target": "右つま先",
+      "loop": 3,
+      "limitAngle": 4.014257,
+      "afterPhysics": false,
+      "layer": 1,
+      "pmxIndex": 66,
+      "links": [
+        {
+          "bone": "右足首",
+          "hasLimit": false
+        }
+      ]
+    }
+  ],
+  "positions": [
+    {
+      "name": "左足",
+      "position": [
+        0.184237,
+        0.255378,
+        -0.015287
+      ]
+    },
+    {
+      "name": "左ひざ",
+      "position": [
+        0.184237,
+        0.167553,
+        -0.012232
+      ]
+    },
+    {
+      "name": "左足首",
+      "position": [
+        0.188126,
+        0.112858,
+        1.6e-05
+      ]
+    },
+    {
+      "name": "左つま先",
+      "position": [
+        0.184237,
+        0.081488,
+        -0.11081
+      ]
+    },
+    {
+      "name": "左足ＩＫ-T",
+      "position": [
+        0.188126,
+        0.112838,
+        0.0
+      ]
+    },
+    {
+      "name": "左つま先ＩＫ",
+      "position": [
+        0.184237,
+        0.081488,
+        -0.11081
+      ]
+    },
+    {
+      "name": "右足",
+      "position": [
+        -0.184237,
+        0.255378,
+        -0.015287
+      ]
+    },
+    {
+      "name": "右ひざ",
+      "position": [
+        -0.184237,
+        0.167553,
+        -0.012232
+      ]
+    },
+    {
+      "name": "右足首",
+      "position": [
+        -0.188126,
+        0.112858,
+        1.6e-05
+      ]
+    },
+    {
+      "name": "右つま先",
+      "position": [
+        -0.184237,
+        0.081488,
+        -0.11081
+      ]
+    },
+    {
+      "name": "右足ＩＫ-T",
+      "position": [
+        -0.188126,
+        0.112838,
+        0.0
+      ]
+    },
+    {
+      "name": "右つま先ＩＫ",
+      "position": [
+        -0.184237,
+        0.081488,
+        -0.11081
+      ]
+    }
+  ]
+}
